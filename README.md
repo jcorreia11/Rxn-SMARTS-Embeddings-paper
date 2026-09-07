@@ -30,3 +30,7 @@ The `.sbatch` scripts use placeholders (`<HPC_ACCOUNT>`, `<HPC_ACCOUNT_G>`,
 `<HPC_ACCOUNT_X>`, `<HPC_USERNAME>`) for the HPC account/username in `--account`,
 `--output`/`--error` log paths, and the working directory — replace these with your
 own values before submitting.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
