@@ -6,8 +6,8 @@ pip-installable package, kept separate to keep that package lean.
 
 - **Package / library**: https://github.com/jcorreia11/Rxn-SMARTS-Embeddings
 - **Pretrained model weights**: https://huggingface.co/jcorreia11/Rxn-SMARTS-Embeddings
-- **Dataset (corpus, tokenizer, embeddings)**: Zenodo (DOI in the paper)
-- **Full experiment results/logs**: Zenodo (DOI in the paper)
+- **Dataset (corpus, tokenizer, embeddings)**: https://doi.org/10.5281/zenodo.22645328
+- **Full experiment results/logs**: https://doi.org/10.5281/zenodo.22646105
 
 ## Contents
 
@@ -25,3 +25,8 @@ pip-installable package, kept separate to keep that package lean.
 See `hpc-runbook.md` for the full phase-by-phase walkthrough. It assumes the
 `rxn-smarts-embeddings` package (from the main repo, `--extra all`) is installed
 and the RetroRules v3.0 raw data is available.
+
+The `.sbatch` scripts use placeholders (`<HPC_ACCOUNT>`, `<HPC_ACCOUNT_G>`,
+`<HPC_ACCOUNT_X>`, `<HPC_USERNAME>`) for the HPC account/username in `--account`,
+`--output`/`--error` log paths, and the working directory — replace these with your
+own values before submitting.
