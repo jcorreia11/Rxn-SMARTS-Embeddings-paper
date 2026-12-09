@@ -10,7 +10,7 @@ Usage
     python scripts/plot_dataset_stats.py
     python scripts/plot_dataset_stats.py \\
         --validated data/processed/validated_smarts.csv \\
-        --raw       data/raw/retrorules-v3.0-rhea.csv data/raw/retrorules-v3.0-metanetx.csv \\
+        --raw       data/raw/retrorules-v3.0-metanetx.csv data/raw/retrorules-v3.0-rhea.csv \\
         --val-split 0.1 \\
         --output    results/figures/dataset_overview \\
         --dpi       300
@@ -381,9 +381,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--raw",
         nargs="+",
+        # Order matters: a template in both sources can carry different ECS
+        # lists, so the first-listed EC depends on which file is read first.
+        # Keep identical to train_ec_classifier.py and preprocessing/load_data.py
+        # so this panel matches the classification label space.
         default=[
-            "data/raw/retrorules-v3.0-rhea.csv",
             "data/raw/retrorules-v3.0-metanetx.csv",
+            "data/raw/retrorules-v3.0-rhea.csv",
         ],
         help="Raw RetroRules CSV files with ECS column (for EC distribution panel)",
     )

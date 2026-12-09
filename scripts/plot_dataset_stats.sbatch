@@ -29,7 +29,7 @@ python -V
 # Override at submission time if needed:
 #   sbatch --export=ALL,VAL_SPLIT=0.1 plot_dataset_stats.sbatch
 VALIDATED="${VALIDATED:-data/processed/validated_smarts.csv}"
-RAW_FILES="${RAW_FILES:-data/raw/retrorules-v3.0-rhea.csv data/raw/retrorules-v3.0-metanetx.csv}"
+RAW_FILES="${RAW_FILES:-data/raw/retrorules-v3.0-metanetx.csv data/raw/retrorules-v3.0-rhea.csv}"
 VAL_SPLIT="${VAL_SPLIT:-0.1}"
 DPI="${DPI:-300}"
 OUTPUT="${OUTPUT:-results/figures/dataset_overview}"
