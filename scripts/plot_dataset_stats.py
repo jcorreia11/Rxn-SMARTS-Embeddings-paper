@@ -341,11 +341,13 @@ def plot_dataset_overview(
     import matplotlib.pyplot as plt
     import matplotlib.gridspec as gridspec
 
-    fig = plt.figure(figsize=(19, 6))
-    gs = gridspec.GridSpec(1, 3, figure=fig, wspace=0.38, width_ratios=[1.4, 1.4, 1.0])
+    # Panels A and B only: the published Figure 3 and its caption cover those two.
+    # Panel C is still written as a standalone file (mirrored by the .sbatch).
+    fig = plt.figure(figsize=(14, 6))
+    gs = gridspec.GridSpec(1, 2, figure=fig, wspace=0.38, width_ratios=[1.4, 1.4])
 
-    panels = [fig_a, fig_b, fig_c]
-    for src_fig, col in zip(panels, range(3)):
+    panels = [fig_a, fig_b]
+    for src_fig, col in zip(panels, range(len(panels))):
         new_ax = fig.add_subplot(gs[col])
         src_fig.canvas.draw()
         import numpy as np
