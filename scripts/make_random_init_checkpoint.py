@@ -21,9 +21,17 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 
-import torch
+# This script only instantiates a model and writes it out, so it needs no
+# parallelism. Login nodes cap per-user threads, and torch's OpenMP otherwise
+# tries to spawn one thread per visible core and dies with
+# "libgomp: Thread creation failed". Must precede the torch import.
+for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import torch  # noqa: E402
 
 from rxn_smarts_embeddings.models.smarts_transformer import (
     SmartsMLMModel,
