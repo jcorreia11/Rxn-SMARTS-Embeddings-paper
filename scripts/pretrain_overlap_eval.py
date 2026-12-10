@@ -161,14 +161,18 @@ def _score(y_true, y_pred) -> dict:
     }
 
 
-def eval_embeddings(labelled: pd.DataFrame, emb: np.ndarray) -> dict:
-    """Frozen pretrained embeddings + logistic regression."""
+def eval_embeddings(labelled: pd.DataFrame, emb: np.ndarray) -> tuple[dict, dict]:
+    """Frozen pretrained embeddings + logistic regression.
+
+    Returns (scores, predictions); predictions carry the reaction group of every
+    test template so the bootstrap can resample at the group level.
+    """
     tr = labelled[labelled["split"] == "head-train"]
     scaler = StandardScaler().fit(emb[tr["row"].values])
     clf = LogisticRegression(max_iter=1000, n_jobs=-1)
     clf.fit(scaler.transform(emb[tr["row"].values]), tr["label"].values)
 
-    out = {}
+    out, preds = {}, {}
     for arm in ("seen-test", "unseen-test"):
         part = labelled[labelled["split"] == arm]
         pred = clf.predict(scaler.transform(emb[part["row"].values]))
@@ -176,10 +180,15 @@ def eval_embeddings(labelled: pd.DataFrame, emb: np.ndarray) -> dict:
         out[arm]["per_class"] = classification_report(
             part["label"].values, pred, output_dict=True, zero_division=0
         )
-    return out
+        preds[arm] = {
+            "y_true": part["label"].values,
+            "y_pred": pred,
+            "group": part["group"].values,
+        }
+    return out, preds
 
 
-def eval_tfidf(labelled: pd.DataFrame) -> dict:
+def eval_tfidf(labelled: pd.DataFrame) -> tuple[dict, dict]:
     """No-pretraining control. The vectorizer is fit on head-train ONLY --
     fitting it on the full set would leak test-set token statistics."""
     tok = SmartsTokenizer()
@@ -193,11 +202,97 @@ def eval_tfidf(labelled: pd.DataFrame) -> dict:
     clf = LogisticRegression(max_iter=1000, n_jobs=-1)
     clf.fit(Xtr, tr["label"].values)
 
-    out = {}
+    out, preds = {}, {}
     for arm in ("seen-test", "unseen-test"):
         part = labelled[labelled["split"] == arm]
         pred = clf.predict(vec.transform(part["smarts"].values))
         out[arm] = _score(part["label"].values, pred)
+        preds[arm] = {
+            "y_true": part["label"].values,
+            "y_pred": pred,
+            "group": part["group"].values,
+        }
+    return out, preds
+
+
+_METRIC_FN = {
+    "accuracy": accuracy_score,
+    "balanced_accuracy": balanced_accuracy_score,
+    "f1_macro": lambda a, b: f1_score(a, b, average="macro", zero_division=0),
+}
+
+
+def _group_index(groups: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Map each distinct reaction group to the row positions it occupies."""
+    order = np.argsort(groups, kind="stable")
+    sorted_g = groups[order]
+    starts = np.flatnonzero(np.r_[True, sorted_g[1:] != sorted_g[:-1]])
+    members = np.split(order, starts[1:])
+    return sorted_g[starts], members
+
+
+def bootstrap_did(
+    preds_pre: dict, preds_ctl: dict | None, n_boot: int, seed: int
+) -> dict:
+    """Group-level bootstrap CIs for the seen/unseen gaps and their difference.
+
+    Templates inside one reaction group are radius-variants of the same
+    reaction and are therefore strongly correlated; resampling templates
+    independently would understate the interval badly. We resample whole
+    reaction groups, with replacement, independently within each test arm.
+
+    The classifier is NOT refit per replicate: this quantifies uncertainty from
+    the finite test arms, which is the dominant term and the one the claim
+    "no detectable exposure effect" rests on.
+    """
+    rng = np.random.default_rng(seed)
+    arms = ("seen-test", "unseen-test")
+    idx = {
+        src: {a: _group_index(p[a]["group"]) for a in arms}
+        for src, p in (("pre", preds_pre), ("ctl", preds_ctl))
+        if p is not None
+    }
+
+    draws: dict[str, dict[str, list]] = {
+        m: {"pretrained": [], "tfidf_control": [], "exposure_effect": []}
+        for m in _METRIC_FN
+    }
+    for _ in range(n_boot):
+        # One resample of groups per arm, shared by both methods, so the
+        # difference-in-differences is taken on the same templates.
+        picks = {}
+        for a in arms:
+            uniq, members = idx["pre"][a]
+            chosen = rng.integers(0, len(uniq), size=len(uniq))
+            picks[a] = np.concatenate([members[c] for c in chosen])
+
+        for m, fn in _METRIC_FN.items():
+            vals = {}
+            for src, preds in (("pre", preds_pre), ("ctl", preds_ctl)):
+                if preds is None:
+                    continue
+                g = {}
+                for a in arms:
+                    sel = picks[a]
+                    g[a] = fn(preds[a]["y_true"][sel], preds[a]["y_pred"][sel])
+                vals[src] = g["seen-test"] - g["unseen-test"]
+            draws[m]["pretrained"].append(vals["pre"])
+            if "ctl" in vals:
+                draws[m]["tfidf_control"].append(vals["ctl"])
+                draws[m]["exposure_effect"].append(vals["pre"] - vals["ctl"])
+
+    out = {}
+    for m, d in draws.items():
+        out[m] = {}
+        for k, v in d.items():
+            if not v:
+                continue
+            arr = np.asarray(v, dtype=float)
+            out[m][k] = {
+                "ci_lo": float(np.percentile(arr, 2.5)),
+                "ci_hi": float(np.percentile(arr, 97.5)),
+                "boot_mean": float(arr.mean()),
+            }
     return out
 
 
@@ -214,6 +309,8 @@ def main() -> None:
         default="results/final/2-extract-embeddings/medium/embeddings.npy",
     )
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--n-boot", type=int, default=1000,
+                   help="Group-level bootstrap replicates for CIs (0 disables).")
     p.add_argument("--skip-tfidf", action="store_true",
                    help="Skip the no-pretraining control (faster, but the "
                         "exposure estimate is then confounded).")
@@ -230,13 +327,16 @@ def main() -> None:
         check_disjoint(labelled)
         logger.info("depth %d sizes: %s", depth, meta["sizes"])
 
+        scores_pre, preds_pre = eval_embeddings(labelled, np.asarray(emb))
         entry = {
             "meta": meta,
             "class_balance_pct": class_balance(labelled),
-            "pretrained": eval_embeddings(labelled, np.asarray(emb)),
+            "pretrained": scores_pre,
         }
+        preds_ctl = None
         if not args.skip_tfidf:
-            entry["tfidf_control"] = eval_tfidf(labelled)
+            scores_ctl, preds_ctl = eval_tfidf(labelled)
+            entry["tfidf_control"] = scores_ctl
 
         # Difference-in-differences: exposure effect net of intrinsic difficulty.
         for metric in ("accuracy", "balanced_accuracy", "f1_macro"):
@@ -253,6 +353,21 @@ def main() -> None:
                 entry["gap"][metric]["tfidf_control"] = d_ctl
                 entry["gap"][metric]["exposure_effect"] = d_pre - d_ctl
 
+        if args.n_boot > 0:
+            logger.info("Group-level bootstrap (%d replicates)...", args.n_boot)
+            ci = bootstrap_did(preds_pre, preds_ctl, args.n_boot, args.seed)
+            for metric, per_key in ci.items():
+                for key, vals in per_key.items():
+                    entry["gap"][metric].setdefault(key + "_ci", vals)
+            entry["bootstrap"] = {
+                "n_boot": args.n_boot,
+                "resample_unit": "reaction group",
+                "note": (
+                    "Classifier not refit per replicate; interval reflects "
+                    "finite-test-arm uncertainty only."
+                ),
+            }
+
         report["depths"][str(depth)] = entry
 
         print(f"\n=== depth {depth} ===")
@@ -266,12 +381,24 @@ def main() -> None:
                 f"(n={s['n']}) | unseen acc={u['accuracy']:.4f} "
                 f"f1m={u['f1_macro']:.4f} (n={u['n']})"
             )
-        g = entry["gap"]["accuracy"]
-        print(f"  accuracy gap  pretrained={g['pretrained']*100:+.2f} p.p.")
-        if "exposure_effect" in g:
+        for metric in ("accuracy", "balanced_accuracy", "f1_macro"):
+            g = entry["gap"][metric]
+            if "exposure_effect" not in g:
+                continue
+            ci = g.get("exposure_effect_ci")
+            band = (
+                f"  95% CI [{ci['ci_lo']*100:+.2f}, {ci['ci_hi']*100:+.2f}]"
+                if ci else ""
+            )
+            verdict = ""
+            if ci:
+                verdict = (
+                    "  consistent with zero"
+                    if ci["ci_lo"] <= 0 <= ci["ci_hi"]
+                    else "  EXCLUDES zero"
+                )
             print(
-                f"                control={g['tfidf_control']*100:+.2f} p.p."
-                f"   -> exposure effect={g['exposure_effect']*100:+.2f} p.p."
+                f"  {metric:18s} exposure={g['exposure_effect']*100:+.2f} p.p.{band}{verdict}"
             )
 
     out = Path(args.output)
