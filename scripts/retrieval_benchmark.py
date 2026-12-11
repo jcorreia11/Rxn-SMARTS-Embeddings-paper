@@ -191,6 +191,34 @@ def topk_fingerprint(smarts_list, qidx, excl, k, n_jobs=1) -> np.ndarray:
     return out
 
 
+def topk_hybrid(
+    smarts_list, embn: np.ndarray, qidx, excl, k, weight: float = 0.5
+) -> np.ndarray:
+    """Top-k by a convex blend of embedding cosine and fingerprint Tanimoto.
+
+    Both scores already live on a comparable [0, 1]-ish scale (cosine over
+    L2-normalized vectors, Tanimoto over bit vectors), so they are combined
+    directly rather than rank-fused, which keeps the margin information that
+    reciprocal-rank fusion would discard. *weight* is the embedding share.
+    """
+    from rdkit import DataStructs
+
+    fps, ok = _fingerprints(smarts_list)
+    out = np.full((len(qidx), k), -1, dtype=np.int64)
+    for r, qi in enumerate(qidx):
+        cos = embn @ embn[qi]
+        tan = np.asarray(DataStructs.BulkTanimotoSimilarity(fps[qi], fps))
+        sims = weight * cos + (1.0 - weight) * tan
+        sims[excl[r]] = -np.inf
+        sims[qi] = -np.inf
+        sims[~ok] = -np.inf
+        part = np.argpartition(-sims, k)[:k]
+        out[r] = part[np.argsort(-sims[part])]
+        if (r + 1) % 500 == 0:
+            logger.info("  hybrid query %d/%d", r + 1, len(qidx))
+    return out
+
+
 def build_tfidf(smarts_list: list[str], which: str):
     from sklearn.feature_extraction.text import TfidfVectorizer
 
@@ -298,6 +326,11 @@ def main() -> None:
                     tfidf_cache[which] = build_tfidf(smarts_list, which)
                 neigh_by_method[method] = _topk_sparse(
                     tfidf_cache[which], qidx, excl, args.k
+                )
+            elif method.startswith("hybrid"):
+                w = float(method.split(":", 1)[1]) if ":" in method else 0.5
+                neigh_by_method[method] = topk_hybrid(
+                    smarts_list, embn, qidx, excl, args.k, weight=w
                 )
             elif method == "fingerprint":
                 neigh_by_method[method] = topk_fingerprint(
